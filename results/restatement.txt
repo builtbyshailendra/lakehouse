@@ -1,0 +1,10 @@
+Signed off: November {'JPY': '60547852 JPY', 'USD': '6549940.37 USD'}; October {'JPY': '53549865 JPY', 'USD': '6586441.34 USD'}
+Revision 2, first run: 2 lines revised, 2 adjustments, 398 unchanged (64 ms)
+Revision 2, second run: 0 revised, 0 adjustments, 400 unchanged; drift {'new_revisions': 0, 'new_adjustments': 0, 'new_snapshots': 0, 'total_change_minor': {'JPY': 0, 'USD': 0}}
+USD: signed off 6549940.37 USD, corrected 6549949.37 USD, difference 900 minor units, explained 900, unexplained 0; traced to 2026-11-00001 revision 1 -> 2 of invoice-2026-11.csv in 65.1 ms (median of 9); reports affected ['close-2026-11']
+JPY: signed off 60547852 JPY, corrected 60546652 JPY, difference -1200 minor units, explained -1200, unexplained 0; traced to 2026-11-00000 revision 1 -> 2 of invoice-2026-11.csv in 65.0 ms (median of 9); reports affected ['close-2026-11']
+October unchanged by November's correction: True
+Resent reordered with 50 repeats: 0 adjustments (50 repeats ignored); replacing the month with that file would have added 71675511 USD minor units
+Different content under reused revision 2: 0 adjustments, 2 lines quarantined: different content under source revision 2, which is not newer than the revision already applied (2)
+One line twice with different amounts: 0 adjustments, 2 rows quarantined
+November now {'JPY': '60546652 JPY', 'USD': '6549949.37 USD'}, kept per currency; never one total across currencies
