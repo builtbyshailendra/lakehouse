@@ -34,3 +34,5 @@ jobs:
         run: python -m pytest -q
       - name: the step 1 measurement, end to end (92 days, DuckDB checks every snapshot)
         run: python scripts/load_all.py
+      - name: a corrected file after month-end close (signed-off and corrected views, every difference traced)
+        run: python scripts/restatement.py

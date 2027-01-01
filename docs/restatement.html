@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lakehouse: a corrected file after month-end close</title>
+<style>
+  :root { --bg:#fff; --fg:#1c1c1c; --muted:#666; --line:#ddd; --ok:#1a7f37; --warn:#9a6700; --panel:#f6f7f9; --link:#0b57d0; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#141414; --fg:#eee; --muted:#aaa; --line:#333; --ok:#4cc36b; --warn:#e3b341; --panel:#1e1e1e; --link:#8ab4f8; } }
+  body { font: 15px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--fg); margin: 0 auto; max-width: 960px; padding: 24px; }
+  h1 { font-size: 22px; margin: 0 0 4px; } h2 { font-size: 16px; margin: 0 0 10px; }
+  p.lead { color: var(--muted); margin: 0 0 18px; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 8px; border-top: 1px solid var(--line); }
+  th { font-weight: 600; color: var(--muted); font-size: 13px; }
+  button.total { font: inherit; background: none; border: 0; padding: 0; color: var(--link); text-decoration: underline; cursor: pointer; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin-top: 16px; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } }
+  .card { border: 1px solid var(--line); border-radius: 6px; padding: 10px; background: var(--bg); }
+  .card h3 { font-size: 13px; margin: 0 0 6px; color: var(--muted); font-weight: 600; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .small { font-size: 13px; color: var(--muted); }
+  ul { margin: 6px 0 0; padding-left: 18px; }
+</style>
+</head>
+<body>
+<h1>A corrected supplier file arrived after November was signed off</h1>
+<p class="lead">Revision 2 of November's invoice file changed one USD line and one JPY line. The signed-off statement still reads as it was; the corrected view shows the new totals. Each currency stays on its own line. Click a corrected total to see where the difference came from.</p>
+
+<table>
+  <thead><tr><th>November</th><th>Signed off (close-2026-11)</th><th>Corrected</th><th>Difference</th><th>Unexplained</th></tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+
+<div class="panel" id="trace" hidden>
+  <h2 id="trace-title"></h2>
+  <div class="grid">
+    <div class="card"><h3>Original record</h3><div id="before"></div></div>
+    <div class="card"><h3>Amendment</h3><div id="after"></div></div>
+    <div class="card"><h3>Reports affected</h3><div id="reports"></div></div>
+  </div>
+  <p class="small" id="trace-foot"></p>
+</div>
+
+<div class="panel">
+  <h2>Checks</h2>
+  <ul id="checks"></ul>
+</div>
+
+<p class="small">Every number comes from <code>python scripts/restatement.py</code> (results/restatement.json). The invoice lines are synthetic.</p>
+
+<script src="restatement-data.js"></script>
+<script>
+(function () {
+  var D = window.RESTATEMENT;
+  var EXP = { USD: 2, EUR: 2, INR: 2, GBP: 2, JPY: 0 };
+  function fmt(minor, cur) {
+    var e = EXP[cur], neg = minor < 0, s = String(Math.abs(minor));
+    if (e > 0) { while (s.length <= e) s = "0" + s; s = s.slice(0, -e).replace(/\B(?=(\d{3})+(?!\d))/g, ",") + "." + s.slice(-e); }
+    else s = s.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    return (neg ? "-" : "") + s + " " + cur;
+  }
+  function el(tag, text, cls) { var e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; }
+  var tbody = document.getElementById("rows");
+  Object.keys(D.traces).sort().forEach(function (cur) {
+    var t = D.traces[cur], tr = el("tr");
+    tr.appendChild(el("td", cur));
+    tr.appendChild(el("td", fmt(t.signed_off_minor, cur)));
+    var td = el("td"), b = el("button", fmt(t.corrected_minor, cur), "total");
+    b.setAttribute("aria-controls", "trace");
+    b.onclick = function () { show(cur); };
+    td.appendChild(b); tr.appendChild(td);
+    tr.appendChild(el("td", (t.difference_minor > 0 ? "+" : "") + fmt(t.difference_minor, cur)));
+    tr.appendChild(el("td", fmt(t.unexplained_minor, cur), t.unexplained_minor === 0 ? "ok" : "warn"));
+    tbody.appendChild(tr);
+  });
+  function show(cur) {
+    var t = D.traces[cur], p = document.getElementById("trace");
+    p.hidden = false;
+    document.getElementById("trace-title").textContent = cur + ": " + fmt(t.difference_minor, cur) + " traced to " + t.changes.length + " line";
+    var before = document.getElementById("before"), after = document.getElementById("after"), reps = document.getElementById("reports");
+    before.textContent = ""; after.textContent = ""; reps.textContent = "";
+    t.changes.forEach(function (c) {
+      before.appendChild(el("div", c.line_id + " · team " + c.team));
+      before.appendChild(el("div", fmt(c.before_minor, c.before_currency) + " (" + c.before_minor + " minor units)"));
+      before.appendChild(el("div", c.source_file + ", revision " + c.before_source_revision, "small"));
+      after.appendChild(el("div", fmt(c.after_minor, c.after_currency) + " (" + c.after_minor + " minor units)"));
+      after.appendChild(el("div", "adjustment " + (c.delta_minor > 0 ? "+" : "") + c.delta_minor + " minor units", "warn"));
+      after.appendChild(el("div", c.source_file + ", revision " + c.source_revision + " · batch " + c.batch_id, "small"));
+    });
+    t.reports_affected.forEach(function (r) { reps.appendChild(el("div", r + " (November)")); });
+    if (D.october_unchanged) reps.appendChild(el("div", "close-2026-10 (October): not affected", "small"));
+    document.getElementById("trace-foot").textContent = "Signed off " + fmt(t.signed_off_minor, cur) + " + adjustments " + fmt(t.explained_minor, cur) + " = corrected " + fmt(t.corrected_minor, cur) + ". Traced in " + D.trace_ms_median[cur].toFixed(1) + " ms (median of 9).";
+  }
+  var c = D.controls, d = D.replay_drift, ul = document.getElementById("checks");
+  [
+    "Revision 2 applied a second time: " + d.new_revisions + " new revisions, " + d.new_adjustments + " adjustments, " + d.new_snapshots + " new snapshots.",
+    "Revision 2 resent reordered with " + c.resent_reordered_with_repeats.duplicates + " repeated rows: " + c.resent_reordered_with_repeats.adjustments + " adjustments. Replacing the month with that file would have added " + fmt(c.resent_reordered_with_repeats.plain_replace_usd_change_minor, "USD") + ".",
+    "Different amounts under the reused revision 2: " + c.reused_revision_different_content.adjustments + " adjustments, " + c.reused_revision_different_content.quarantined.length + " lines quarantined.",
+    "One line twice in one file with different amounts: " + c.one_line_twice_different_amounts.quarantined.length + " rows quarantined.",
+    "October's signed-off statement unchanged: " + (D.october_unchanged ? "yes" : "no") + "."
+  ].forEach(function (s) { ul.appendChild(el("li", s)); });
+  show("USD");
+})();
+</script>
+</body>
+</html>

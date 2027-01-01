@@ -18,7 +18,7 @@ maintenance: compaction (file-level replace) · snapshot expiry · orphan cleanu
 
 ```bash
 pip install "pyiceberg[sql-postgres,pyarrow,duckdb,pyiceberg-core]==0.12.0" duckdb==2.0.0 pyarrow==26.0.1 pytest==9.2.0
-python -m pytest              # 47 tests, about 3 minutes
+python -m pytest              # 56 tests, about 3 minutes
 python scripts/run_all.py     # every measurement below, about 15 minutes
 python -m lake show           # the cost table's metadata tree
 ```
@@ -156,6 +156,41 @@ The same workload on **DuckLake** (DuckDB's table format: metadata in SQL tables
 
 For whole-day loads the two are close (writing Parquet dominates); for small commits DuckLake is about 7× faster, because a commit is one database transaction instead of new manifest, manifest list and metadata.json files. Inlining is meant for tiny inserts: with 3,200-row batches it made commits slower and reads much slower. Iceberg's advantage is everything else: Spark, Trino, Flink, Snowflake, BigQuery and PyIceberg read it.
 
+<!-- restatement -->
+## A corrected file after month-end close
+
+Step 3 tags month-end, so the signed-off numbers survive later loads. That answers "what did we sign off?" but not "why is the total different now?". `lake/restate.py` adds the rest, on four small Iceberg tables in a `ledger` namespace: the current lines, every revision of every line, adjustments (new minus old), and a quarantine.
+
+Money is integer minor units: cents for USD, whole yen for JPY. An amount with more decimals than its currency has is quarantined, not rounded. Totals and adjustments are always per currency; a line that changes currency gets two adjustments and is never netted.
+
+How a supplier file is applied, line by line:
+
+| The line in the file | What happens |
+|---|---|
+| Same content as now (reordered, repeated, resent) | nothing |
+| New content under a newer source revision | a new revision and an adjustment |
+| New content under the same or an older revision | quarantined |
+| The same line twice with different content | both rows quarantined |
+
+`scripts/restatement.py` signs off October and November (400 synthetic invoice lines a month, two currencies), then applies November's revision 2, which corrects one USD line and one JPY line (`results/restatement.txt`):
+
+| November | Signed off (`close-2026-11`) | Corrected | Difference | Traced to | Unexplained |
+|---|---|---|---|---|---|
+| USD | 6,549,940.37 | 6,549,949.37 | +900 cents | 2026-11-00001, revision 1 → 2 | 0 |
+| JPY | 60,547,852 | 60,546,652 | -1200 yen | 2026-11-00000, revision 1 → 2 | 0 |
+
+- **Replay drift:** applying revision 2 a second time added 0 revisions, 0 adjustments and 0 snapshots, and moved no total.
+- **Time to trace** a total back to its line, both versions and the source revision: about 60 ms (median of 9).
+- **Only the affected report:** November's close is the one report the trace names; October's signed-off statement is unchanged.
+- **Controls:** revision 2 resent reordered with 50 repeated rows made 0 adjustments (replacing the month with that file instead would have added 716,755.11 USD). Different amounts under the reused revision 2 made 0 adjustments and quarantined both lines. A line listed twice with different amounts quarantined both rows.
+
+The four tables are separate commits. The side tables skip rows they already hold and `lines` is written last, so a run killed before the statement commit is finished by running the same file again (tested). A line missing from an amended file is left as it was; removing a line needs an explicit credit row. [docs/restatement.html](docs/restatement.html) lets you click a corrected total to see the original record, the amendment and the report it affects.
+
+```bash
+python scripts/restatement.py   # in its own catalog in lakehouse_test, removed afterwards
+```
+<!-- /restatement -->
+
 ## What broke, and what I learned
 
 1. **Writing to a branch that doesn't exist creates it empty**, without main's data (PyIceberg 0.12). The first branch spike showed 500 rows instead of 2,500. Create the branch from main's snapshot first.
@@ -192,7 +227,8 @@ For whole-day loads the two are close (writing Parquet dominates); for small com
 | `lake/maintenance.py` | compaction, expiry, orphan files |
 | `lake/quality.py`, `lake/wap.py` | data-quality checks; write-audit-publish |
 | `lake/analytics.py` | showback, spike detection, incident cost |
-| `tests/` | 40 test functions, 47 cases |
+| `lake/restate.py` | row revisions, per-currency adjustments and quarantine after month-end close |
+| `tests/` | 49 test functions, 56 cases |
 | `scripts/` | one measurement script per step; `run_all.py` runs them in order |
 | `results/stepN.txt` | the output of the last full run |
 | `LEARN.md` | the concepts, questions to explain without notes, exercises |
