@@ -1,0 +1,7 @@
+source: 2001 customers, 5 snapshots retained, 7 expired (the checkpoint and the first four changes)
+restart from oldest: finished without an error, read 5 snapshots, 29,365 bytes; missing ['c2000'], resurrected ['c0117'], wrong value ['c0500']
+careful: noticed "snapshot 7626805719051579007 is no longer in the history of snapshot 399524842484552307"; reconciled at the pinned snapshot, then read 2 snapshots that landed meanwhile; 43,486 bytes; missing [], resurrected [], wrong value []; caught up in 209 ms
+restart from oldest, after its next run: missing ['c2000'], resurrected ['c0117'], wrong value ['c0500']
+control, crash while staging: old copy whole and checkpoint unchanged: True
+control, crash after the swap, before the commit: old copy whole and checkpoint unchanged: True
+control, a slower worker publishing an older watermark: refused; copy still matches the source: True
