@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lakehouse: a reader that comes back after its history expired</title>
+<style>
+  :root { --bg:#fff; --fg:#1c1c1c; --muted:#666; --line:#ddd; --ok:#1a7f37; --bad:#c62828; --panel:#f6f7f9; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#141414; --fg:#eee; --muted:#aaa; --line:#333; --ok:#4cc36b; --bad:#ff6b6b; --panel:#1e1e1e; } }
+  body { font: 15px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--fg); margin: 0 auto; max-width: 1000px; padding: 24px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p.lead { color: var(--muted); margin: 0 0 18px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
+  .panel h2 { font-size: 15px; margin: 0 0 8px; }
+  ol.tl { list-style: none; margin: 0; padding: 0; }
+  ol.tl li { display: grid; grid-template-columns: 130px 1fr; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); }
+  ol.tl li:first-child { border-top: 0; }
+  .gone { color: var(--muted); text-decoration: line-through; }
+  .tag { display: inline-block; font-size: 12px; padding: 0 7px; border-radius: 10px; border: 1px solid currentColor; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
+  @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } }
+  .ok { color: var(--ok); } .bad { color: var(--bad); } .muted { color: var(--muted); }
+  .big { font-size: 20px; font-weight: 600; }
+  ul { margin: 6px 0 0; padding-left: 18px; }
+  code { font-size: 13px; }
+</style>
+</head>
+<body>
+<h1>A green incremental job that lost a deletion</h1>
+<p class="lead">A billing copy in PostgreSQL follows an Iceberg table of 2,000 customers by reading each snapshot's changes. It is away while eight changes land, and snapshot expiry removes the snapshot it stopped at and the next four changes. Two readers come back from the same checkpoint.</p>
+
+<div class="panel">
+  <h2>The source table's history</h2>
+  <ol class="tl" id="tl"></ol>
+</div>
+
+<div class="grid">
+  <div class="panel">
+    <h2>Restart from the oldest snapshot still there</h2>
+    <div class="big" id="n-head"></div>
+    <div class="muted">The job finished with no error.</div>
+    <ul id="n-list"></ul>
+  </div>
+  <div class="panel">
+    <h2>Notice the break, reconcile at a pinned snapshot, catch up</h2>
+    <div class="big" id="c-head"></div>
+    <div class="muted" id="c-sub"></div>
+    <ul id="c-list"></ul>
+  </div>
+</div>
+
+<div class="panel" style="margin-top:16px">
+  <h2>Controls</h2>
+  <ul id="controls"></ul>
+</div>
+<p class="muted">Data: <code>python scripts/catchup.py</code> with PyIceberg 0.12 and PostgreSQL 16, written to <code>docs/catchup-data.js</code>.</p>
+
+<script src="catchup-data.js"></script>
+<script>
+(function () {
+  const d = window.CATCHUP;
+  const el = (tag, txt, cls) => { const e = document.createElement(tag); e.textContent = txt; if (cls) e.className = cls; return e; };
+  const tl = document.getElementById("tl");
+  d.timeline.forEach((e, i) => {
+    const li = el("li", "");
+    const when = el("span", e.checkpoint ? (e.expired ? "checkpoint, expired" : "checkpoint") : (e.expired ? "expired" : "retained"), e.expired ? "bad" : "muted");
+    const what = el("span", e.what, e.expired ? "gone" : "");
+    li.appendChild(when); li.appendChild(what); tl.appendChild(li);
+  });
+  const n = d.naive, c = d.careful;
+  const count = x => x.missing.length + x.resurrected.length + x.wrong_value.length;
+  document.getElementById("n-head").textContent = count(n) + " customers wrong";
+  document.getElementById("n-head").className = "big bad";
+  const nl = document.getElementById("n-list");
+  n.missing.forEach(k => nl.appendChild(el("li", k + " signed up, and is missing from the copy")));
+  n.resurrected.forEach(k => nl.appendChild(el("li", k + " closed their account, and is still billed in the copy")));
+  n.wrong_value.forEach(k => nl.appendChild(el("li", k + " changed plan, and the copy has the old plan")));
+  nl.appendChild(el("li", "Read " + n.snapshots_read + " snapshots, " + n.bytes_read.toLocaleString("en-US") + " bytes", "muted"));
+  document.getElementById("c-head").textContent = count(c) === 0 ? "0 customers wrong" : count(c) + " customers wrong";
+  document.getElementById("c-head").className = "big " + (count(c) === 0 ? "ok" : "bad");
+  document.getElementById("c-sub").textContent = "Matches a clean rebuild key by key, including the insert and the deletion that landed during the reconciliation.";
+  const cl = document.getElementById("c-list");
+  cl.appendChild(el("li", "Refused to read incrementally: the checkpoint snapshot is no longer in the table's history"));
+  cl.appendChild(el("li", "Staged the whole table at a pinned snapshot, swapped it in with the checkpoint in one transaction"));
+  cl.appendChild(el("li", "Then read the " + c.snapshots_after_pin + " snapshots that landed meanwhile"));
+  cl.appendChild(el("li", "Read " + c.bytes_read.toLocaleString("en-US") + " bytes (the table is " + c.full_table_bytes.toLocaleString("en-US") + "); caught up in " + Math.round(c.ms_to_catch_up) + " ms", "muted"));
+  const k = d.controls, ul = document.getElementById("controls");
+  ul.appendChild(el("li", "A crash while staging: " + (k.crash_while_staging_old_copy_whole ? "the old copy stayed whole, checkpoint unchanged" : "the copy changed"), k.crash_while_staging_old_copy_whole ? "ok" : "bad"));
+  ul.appendChild(el("li", "A crash after the swap, before the commit: " + (k.crash_after_swap_old_copy_whole ? "the old copy stayed whole, checkpoint unchanged" : "the copy changed"), k.crash_after_swap_old_copy_whole ? "ok" : "bad"));
+  ul.appendChild(el("li", "A slower worker publishing an older snapshot over a newer one: " + k.stale_worker, k.stale_worker === "refused" ? "ok" : "bad"));
+})();
+</script>
+</body>
+</html>

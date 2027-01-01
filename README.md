@@ -18,9 +18,10 @@ maintenance: compaction (file-level replace) · snapshot expiry · orphan cleanu
 
 ```bash
 pip install "pyiceberg[sql-postgres,pyarrow,duckdb,pyiceberg-core]==0.12.0" duckdb==2.0.0 pyarrow==26.0.1 pytest==9.2.0
-python -m pytest              # 47 tests, about 3 minutes
+python -m pytest              # 54 tests, about 3 minutes
 python scripts/run_all.py     # every measurement below, about 15 minutes
 python -m lake show           # the cost table's metadata tree
+python scripts/catchup.py     # a reader back after its history expired, about 10 seconds
 ```
 Needs PostgreSQL with databases `lakehouse` and `lakehouse_test`, by default on 127.0.0.1:5433 with trust auth (CI uses a `postgres:16` service the same way). DuckDB installs its `iceberg`, `avro`, `ducklake` and `postgres` extensions on first use. Settings in `lake/config.py`: `LAKE_PG_URI`, `LAKE_TEST_PG_URI`, `LAKE_WORK`, `LAKE_WAREHOUSE`, `LAKE_DUCKDB_EXT`. On Windows, PyIceberg rejects `file:///D:/...` locations; plain `D:/...` works for both engines.
 
@@ -156,6 +157,29 @@ The same workload on **DuckLake** (DuckDB's table format: metadata in SQL tables
 
 For whole-day loads the two are close (writing Parquet dominates); for small commits DuckLake is about 7× faster, because a commit is one database transaction instead of new manifest, manifest list and metadata.json files. Inlining is meant for tiny inserts: with 3,200-row batches it made commits slower and reads much slower. Iceberg's advantage is everything else: Spark, Trino, Flink, Snowflake, BigQuery and PyIceberg read it.
 
+<!-- catchup -->
+## A reader that comes back after its history expired
+
+`lake/catchup.py`. A billing copy in PostgreSQL follows an Iceberg table by reading what each new snapshot added and removed (rows in the data files it added, minus rows in the files it deleted; with copy-on-write, rows that survive a rewrite cancel out). It keeps one checkpoint: the last snapshot it applied. If it's away longer than the table keeps history, snapshot expiry removes that snapshot and the ones right after it.
+
+`python scripts/catchup.py`: 2,000 customers. The reader is away while eight changes land; expiry removes its checkpoint and the first four changes (7 snapshots, since an update commits as two). Two readers come back from the same checkpoint:
+
+| | Restart from the oldest retained snapshot | Notice, reconcile at a pinned snapshot, catch up |
+|---|---|---|
+| Error or warning | none: the job is green | refuses to read incrementally: the checkpoint isn't in the history |
+| Missing keys | c2000 (signed up while away) | 0 |
+| Resurrected keys | c0117 (closed their account, still billed) | 0 |
+| Wrong values | c0500 (changed plan, copy has the old one) | 0 |
+| Bytes read | 29,365 | 43,486 (the table is 19,382) |
+| Behind the source after the sync | until someone notices | 0 snapshots, 209 ms from start |
+
+The careful reader pins the current snapshot, stages the whole table as of that snapshot in a new PostgreSQL table, and swaps it in with the checkpoint in one transaction. One insert and one deletion land at the source while it stages; it reads those two snapshots afterwards and ends equal to a clean rebuild, key by key. The restart reader stays wrong on its next runs too: nothing it reads afterwards mentions those three customers.
+
+Controls, in the script and in `tests/test_catchup.py` (7 tests): a crash while staging and a crash after the swap but before the commit both leave the old copy whole and the checkpoint unchanged; a slower worker that pinned an older snapshot can't publish over a newer one (the checkpoint only moves forward, checked in the same transaction as the swap); a rewrite that keeps 39 of 40 rows is read as one deletion, not 40 changes. Step by step: [`docs/catchup.html`](docs/catchup.html) (open it locally), data in `results/catchup.json`.
+
+This assumes one table and a copy that can be replaced whole. A reader of a very large table would reconcile partition by partition, and a source that keeps expired snapshots' files could be diffed instead of rescanned; PyIceberg 0.12 doesn't delete files when it expires snapshots, but a cleanup job usually does.
+<!-- /catchup -->
+
 ## What broke, and what I learned
 
 1. **Writing to a branch that doesn't exist creates it empty**, without main's data (PyIceberg 0.12). The first branch spike showed 500 rows instead of 2,500. Create the branch from main's snapshot first.
@@ -192,7 +216,8 @@ For whole-day loads the two are close (writing Parquet dominates); for small com
 | `lake/maintenance.py` | compaction, expiry, orphan files |
 | `lake/quality.py`, `lake/wap.py` | data-quality checks; write-audit-publish |
 | `lake/analytics.py` | showback, spike detection, incident cost |
-| `tests/` | 40 test functions, 47 cases |
+| `lake/catchup.py` | following a table by its snapshots, and catching up after the history expired |
+| `tests/` | 47 test functions, 54 cases |
 | `scripts/` | one measurement script per step; `run_all.py` runs them in order |
 | `results/stepN.txt` | the output of the last full run |
 | `LEARN.md` | the concepts, questions to explain without notes, exercises |
